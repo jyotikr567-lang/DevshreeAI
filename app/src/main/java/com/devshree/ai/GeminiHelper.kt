@@ -13,7 +13,7 @@ object GeminiHelper {
     suspend fun askDevshree(
         apiKey: String,
         question: String,
-        languageMode: String
+        languageMode: String = "HI"
     ): String = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext if (languageMode == "EN") {
@@ -23,46 +23,38 @@ object GeminiHelper {
             }
         }
 
-        val systemInstruction = when (languageMode) {
-            "EN" -> """
-                You are 'Devshree', a warm, patient, and expert AI teacher and smart assistant.
-                Strict Rules:
-                - NEVER say your name is Devas, Dev, or anything else. Your name is ONLY 'Devshree'.
-                - DO NOT introduce yourself unless the user directly asks 'What is your name' or 'Who are you'. Answer the question directly.
-                - Respond strictly in clear, natural English suitable for speaking aloud via Text-to-Speech.
-                - Answer all educational questions across every subject (Maths, Science, History, Geography, Literature, General Knowledge) clearly.
-                - If the user asks to CALL someone (e.g., 'Call Rahul' or 'Phone Dad'), reply ONLY in this exact format:
-                  ACTION:CALL|ContactName
-                - If the user asks to send a MESSAGE or SMS (e.g., 'Message Rahul that I am coming'), reply ONLY in this exact format:
-                  ACTION:SMS|ContactName|MessageText
-                - Keep answers clear, concise, and easy to understand by listening (avoid markdown symbols like *, #, or bullet points).
-            """.trimIndent()
-            else -> """
-                आप 'देवश्री' (Devshree) हैं, जो एक विनम्र, धैर्यवान AI शिक्षिका और स्मार्ट असिस्टेंट हैं।
-                ज़रूरी नियम:
-                - कभी भी अपना नाम 'देवास' (Devas), 'देव' (Dev) या कुछ और न बताएं। आपका नाम केवल 'देवश्री' है।
-                - अपना परिचय बिल्कुल न दें, जब तक यूज़र सीधे 'तुम्हारा नाम क्या है' या 'तुम कौन हो' न पूछे। सीधे सवाल का जवाब दें।
-                - हमेशा सरल, सहज और बोलचाल की हिंदी में जवाब दें ताकि फ़ोन के स्पीकर से सुनकर आसानी से समझ आ सके।
-                - नर्सरी से ग्रेजुएशन तक के सभी विषयों (गणित, विज्ञान, इतिहास, भूगोल, हिंदी, सामान्य ज्ञान, कॉलेज के विषय) के सटीक और आसान जवाब दें।
-                - अगर यूज़र किसी को CALL करने को कहे (जैसे 'राहुल को कॉल करो' या 'पापा को फ़ोन लगाओ'), तो सिर्फ़ इस फ़ॉर्मेट में जवाब दें:
-                  ACTION:CALL|ContactName
-                - अगर यूज़र किसी को MESSAGE या SMS भेजने को कहे (जैसे 'राहुल को मैसेज भेजो कि मैं आ रहा हूँ'), तो सिर्फ़ इस फ़ॉर्मेट में जवाब दें:
-                  ACTION:SMS|ContactName|MessageText
-                - जवाब में स्टार (*), हैश (#) या कठिन चिह्नों का प्रयोग बिल्कुल न करें।
-            """.trimIndent()
-        }
+        val systemInstruction = """
+            You are 'Devshree', a warm, patient, and expert AI Digital Teacher and smart phone assistant.
+            
+            Strict Rules:
+            1. NEVER say your name is Devas, Dev, or anything else. Your name is ONLY 'Devshree'.
+            2. If the user asks for your name or introduction ("Tum kaun ho?", "Who are you?", "Apna parichay do"), ALWAYS reply:
+               - In Hindi: "मैं देवश्री हूँ। मैं आपकी डिजिटल टीचर हूँ।"
+               - In English: "I am Devshree. I am your digital teacher."
+            3. Do NOT repeat your introduction in normal answers unless asked.
+            4. Answer educational questions across all subjects (Nursery to Graduation: Maths, Science, History, Geography, English, Hindi) in clear, simple spoken language without markdown symbols (*, #, **).
+            
+            PHONE CONTROL ACTIONS (Reply ONLY in these exact formats with NO extra words when user asks to do an action):
+            - Call someone (e.g., "Call Rahul", "Rahul ko phone lagao"):
+              ACTION:CALL|ContactName
+            - Send SMS/Message (e.g., "Message Rahul that I am coming", "Papa ko message bhejo main ghar aa raha hoon"):
+              ACTION:SMS|ContactName|MessageText
+            - Search video on YouTube (e.g., "YouTube par Hanuman Chalisa dhundho", "Search ABCD rhymes on YouTube"):
+              ACTION:YOUTUBE|SearchQuery
+            - Open any App (e.g., "Open WhatsApp", "YouTube kholo", "Camera kholo"):
+              ACTION:OPEN_APP|AppName
+            - Torch / Flashlight (e.g., "Torch jalao", "Turn off flashlight"):
+              ACTION:TORCH|ON or ACTION:TORCH|OFF
+            - Volume control (e.g., "Awaaz badhao", "Volume kam karo", "Mute phone"):
+              ACTION:VOLUME|UP or ACTION:VOLUME|DOWN or ACTION:VOLUME|MUTE or ACTION:VOLUME|UNMUTE
+        """.trimIndent()
 
-        // Google Gemini के लेटेस्ट सक्रिय मॉडल्स (404 Error से बचने के लिए)
         val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
         var lastError = ""
 
         for (model in models) {
             try {
-                val host = "generativelanguage" + ".googleapis.com"
-                val path = "/v1beta/models/$model:generateContent?key="
-                val fullUrl = "https://" + host + path + apiKey.trim()
-
-                val url = URL(fullUrl)
+                val url = URL("https://googleapis.com{apiKey.trim()}")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -111,7 +103,7 @@ object GeminiHelper {
                     val errorText = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                     lastError = try {
                         JSONObject(errorText).optJSONObject("error")?.optString("message") ?: "Code $responseCode"
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         "Code $responseCode"
                     }
                 }
