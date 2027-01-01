@@ -40,81 +40,77 @@ object GeminiHelper {
             """.trimIndent()
         }
 
-        try {
-            val host = "generativelanguage" + ".googleapis.com"
-            val path = "/v1beta/models/gemini-2.0-flash:generateContent?key="
-            val fullUrl = "https://" + host + path + apiKey.trim()
+        val models = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium")
+        var lastError = ""
 
-            val url = URL(fullUrl)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            conn.connectTimeout = 15000
-            conn.readTimeout = 20000
-            conn.doOutput = true
+        for (model in models) {
+            try {
+                val host = "generativelanguage" + ".googleapis.com"
+                val path = "/v1beta/models/$model:generateContent?key="
+                val fullUrl = "https://" + host + path + apiKey.trim()
 
-            val jsonBody = JSONObject().apply {
-                put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", systemInstruction))
-                    })
-                })
-                put("contents", JSONArray().apply {
-                    put(JSONObject().apply {
+                val url = URL(fullUrl)
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                conn.connectTimeout = 15000
+                conn.readTimeout = 20000
+                conn.doOutput = true
+
+                val jsonBody = JSONObject().apply {
+                    put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", question))
+                            put(JSONObject().put("text", systemInstruction))
                         })
                     })
-                })
-            }
+                    put("contents", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("parts", JSONArray().apply {
+                                put(JSONObject().put("text", question))
+                            })
+                        })
+                    })
+                }
 
-            OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
-                writer.write(jsonBody.toString())
-                writer.flush()
-            }
+                OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                    writer.write(jsonBody.toString())
+                    writer.flush()
+                }
 
-            val responseCode = conn.responseCode
-            if (responseCode == 200) {
-                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                val jsonResponse = JSONObject(responseText)
-                val candidates = jsonResponse.optJSONArray("candidates")
-                if (candidates != null && candidates.length() > 0) {
-                    val content = candidates.getJSONObject(0).optJSONObject("content")
-                    val parts = content?.optJSONArray("parts")
-                    if (parts != null && parts.length() > 0) {
-                        val rawAnswer = parts.getJSONObject(0).optString("text", "")
-                        return@withContext rawAnswer
-                            .replace("**", "")
-                            .replace("*", "")
-                            .replace("#", "")
-                            .trim()
+                val responseCode = conn.responseCode
+                if (responseCode == 200) {
+                    val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                    val jsonResponse = JSONObject(responseText)
+                    val candidates = jsonResponse.optJSONArray("candidates")
+                    if (candidates != null && candidates.length() > 0) {
+                        val content = candidates.getJSONObject(0).optJSONObject("content")
+                        val parts = content?.optJSONArray("parts")
+                        if (parts != null && parts.length() > 0) {
+                            val rawAnswer = parts.getJSONObject(0).optString("text", "")
+                            return@withContext rawAnswer
+                                .replace("**", "")
+                                .replace("*", "")
+                                .replace("#", "")
+                                .trim()
+                        }
+                    }
+                } else {
+                    val errorText = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                    lastError = try {
+                        JSONObject(errorText).optJSONObject("error")?.optString("message") ?: "Code $responseCode"
+                    } catch (_: Exception) {
+                        "Code $responseCode"
                     }
                 }
-            } else {
-                val errorText = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-                val serverMsg = try {
-                    JSONObject(errorText).optJSONObject("error")?.optString("message") ?: "Code $responseCode"
-                } catch (_: Exception) {
-                    "Code $responseCode"
-                }
-                return@withContext if (languageMode == "EN") {
-                    "Server error: $serverMsg"
-                } else {
-                    "सर्वर एरर: $serverMsg"
-                }
-            }
-        } catch (e: Exception) {
-            return@withContext if (languageMode == "EN") {
-                "Network error. Please check your internet connection."
-            } else {
-                "इंटरनेट कनेक्शन में समस्या है, कृपया दोबारा पूछें।"
+            } catch (e: Exception) {
+                lastError = e.message ?: "Network error"
             }
         }
 
         return@withContext if (languageMode == "EN") {
-            "I didn't get an answer. Please ask again."
+            "Server error: $lastError"
         } else {
-            "जवाब नहीं मिल पाया, कृपया दोबारा पूछें।"
+            "सर्वर एरर: $lastError"
         }
     }
 }
