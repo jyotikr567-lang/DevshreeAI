@@ -78,7 +78,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         initSpeechRecognizer()
     }
 
-    // Permanent Fix: Mic ke poore listening loop mein system/notification tun-tun beep ko mute rakhna
     private fun muteBeepSound() {
         if (!isBeepMuted) {
             try {
@@ -194,7 +193,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         if (!isRunning || isSpeaking || isDeepSleep) return
         mainHandler.post {
             try {
-                // YouTube ya koi media chal raha ho toh mic bilkul band rakhein taaki video pause na ho
                 if (audioManager.isMusicActive) {
                     enterDeepSleep("Media chal raha hai - Jagane ke liye yahan tap karein")
                     return@post
@@ -214,7 +212,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    // Dheemi awaaz (whisper) pakadne ke liye settings
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
@@ -236,10 +233,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private val recognitionListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            // Beep ko unmute NA karein taaki baar-baar tun-tun awaaz na aaye
-        }
-
+        override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -286,7 +280,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             val wordCount = lowerText.split(Regex("\\s+")).size
             noMatchCount = 0
 
-            // 1. Exact Wake Word bola gaya ho
             if (isExactWakeWord(lowerText)) {
                 isInConversation = true
                 startForegroundNotification("Devshree Active Hai - Boliye...")
@@ -294,7 +287,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 return
             }
 
-            // 2. Sleep mode mein sirf Wake Word ka intezaar karegi
             if (!isInConversation) {
                 if (isWakeWordDetected(lowerText)) {
                     isInConversation = true
@@ -311,7 +303,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 return
             }
 
-            // 3. Sleep Mode Command ("That's all", "Bye", "We are done", "Bas", etc.)
             if (isEndConversationCommand(lowerText) && wordCount <= 5) {
                 isInConversation = false
                 startForegroundNotification("Sleep Mode - 'Devshree' bolein ya tap karein")
@@ -319,13 +310,11 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 return
             }
 
-            // 4. Interrupt Command
             if (isInterruptCommand(lowerText) && wordCount <= 3) {
                 speak("Ji, main sun rahi hoon, aage boliye?")
                 return
             }
 
-            // 5. Normal Question ya Phone Control Command
             val cleanQuery = stripWakeWord(finalText)
             if (cleanQuery.isBlank()) {
                 speak("Ji, boliye?")
@@ -353,7 +342,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    // Sleep mode keywords (Aapke bataye hue + Recommended)
     private fun isEndConversationCommand(text: String): Boolean {
         val exitWords = listOf(
             "that's all", "thats all", "that is all", "that soul",
@@ -374,7 +362,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         return stopWords.any { text.contains(it) }
     }
 
-    // Aapke bataye hue exact Wake Words (bina akela "dev" ya "devas" ke)
     private val wakeWordsList = listOf(
         "devshree",
         "hey devshree",
@@ -475,8 +462,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h",
             'ा' to "a", 'ि' to "i", 'ी' to "ee", 'ु' to "u", 'ू' to "oo",
             'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
-            'ं' to "n", 'ँ' to "n", 'ः' to "h", '्' to "",
-            'क़' to "k", 'ख़' to "kh", 'ग़' to "g", 'ज़' to "z", 'ड़' to "d", 'ढ़' to "dh", 'फ़' to "f"
+            'ं' to "n", 'ँ' to "n", 'ः' to "h", '्' to ""
         )
         val sb = StringBuilder()
         for (i in input.indices) {
@@ -704,6 +690,75 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun tryCallGeminiModel(host: String, model: String, apiKey: String, jsonBody: String): Pair<Int, String?> {
+        return try {
+            val cleanModel = model.removePrefix("models/")
+            val fullUrl = "https://$host/v1beta/models/$cleanModel:generateContent?key=$apiKey"
+            val conn = URL(fullUrl).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.connectTimeout = 10000
+            conn.readTimeout = 12000
+            conn.doOutput = true
+
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(jsonBody)
+                it.flush()
+            }
+
+            val code = conn.responseCode
+            if (code == 200) {
+                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                val reply = JSONObject(responseText)
+                    .getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+                    .replace("**", "")
+                    .replace("*", "")
+                    .replace("#", "")
+                    .trim()
+                Pair(200, reply)
+            } else {
+                Pair(code, null)
+            }
+        } catch (_: Exception) {
+            Pair(0, null)
+        }
+    }
+
+    private fun fetchAvailableModelFromServer(host: String, apiKey: String): String? {
+        return try {
+            val listUrl = URL("https://$host/v1beta/models?key=$apiKey")
+            val conn = listUrl.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            if (conn.responseCode == 200) {
+                val res = conn.inputStream.bufferedReader().use { it.readText() }
+                val modelsArr = JSONObject(res).optJSONArray("models") ?: return null
+                var fallbackModel: String? = null
+                for (i in 0 until modelsArr.length()) {
+                    val mObj = modelsArr.getJSONObject(i)
+                    val name = mObj.optString("name", "")
+                    val methods = mObj.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
+                    if (methods.contains("generateContent") && name.contains("gemini") &&
+                        !name.contains("image") && !name.contains("tts") && !name.contains("live")
+                    ) {
+                        val clean = name.removePrefix("models/")
+                        if (clean.contains("flash") || clean.contains("helium") || clean.contains("neon")) return clean
+                        if (fallbackModel == null) fallbackModel = clean
+                    }
+                }
+                fallbackModel
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun askGeminiFast(prompt: String) {
         val apiKey = getSavedApiKey()
         if (apiKey.isEmpty()) {
@@ -739,7 +794,13 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         """.trimIndent()
 
         thread {
-            val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+            val models = listOf(
+                "gemini-3.5-flash-lite",
+                "gemini-helium",
+                "gemini-3.8-flash",
+                "gemini-4-neon",
+                "gemini-2.5-flash-lite"
+            )
             var successReply: String? = null
             var lastErrorCode = 0
             var lastExceptionMsg = ""
@@ -766,40 +827,25 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
 
             for (model in models) {
                 try {
-                    val fullUrl = "https://$host/v1beta/models/$model:generateContent?key=$apiKey"
-                    val conn = URL(fullUrl).openConnection() as HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    conn.connectTimeout = 10000
-                    conn.readTimeout = 12000
-                    conn.doOutput = true
-
-                    OutputStreamWriter(conn.outputStream, "UTF-8").use {
-                        it.write(jsonBody)
-                        it.flush()
-                    }
-
-                    lastErrorCode = conn.responseCode
-                    if (lastErrorCode == 200) {
-                        val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                        val reply = JSONObject(responseText)
-                            .getJSONArray("candidates")
-                            .getJSONObject(0)
-                            .getJSONObject("content")
-                            .getJSONArray("parts")
-                            .getJSONObject(0)
-                            .getString("text")
-                            .replace("**", "")
-                            .replace("*", "")
-                            .replace("#", "")
-                            .trim()
-                        if (reply.isNotEmpty()) {
-                            successReply = reply
-                            break
-                        }
+                    val result = tryCallGeminiModel(host, model, apiKey, jsonBody)
+                    lastErrorCode = result.first
+                    if (lastErrorCode == 200 && !result.second.isNullOrEmpty()) {
+                        successReply = result.second
+                        break
                     }
                 } catch (e: Exception) {
                     lastExceptionMsg = e.javaClass.simpleName
+                }
+            }
+
+            if (successReply == null && lastErrorCode == 404) {
+                val detectedModel = fetchAvailableModelFromServer(host, apiKey)
+                if (!detectedModel.isNullOrEmpty()) {
+                    val result = tryCallGeminiModel(host, detectedModel, apiKey, jsonBody)
+                    lastErrorCode = result.first
+                    if (lastErrorCode == 200) {
+                        successReply = result.second
+                    }
                 }
             }
 
