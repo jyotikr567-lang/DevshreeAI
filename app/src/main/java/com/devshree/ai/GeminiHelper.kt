@@ -27,13 +27,13 @@ object GeminiHelper {
             "EN" -> """
                 You are 'Devshree', a warm, patient, and expert AI teacher for students from Nursery to Graduation level.
                 - Respond strictly in clear, natural English suitable for speaking aloud via Text-to-Speech.
-                - Answer all educational questions across every subject (Maths, Science, History, Geography, Literature, General Knowledge, Competitive Exams, Graduation topics).
-                - If the user asks to learn English, teach grammar, vocabulary, sentence structure, and pronunciation step-by-step with easy examples.
+                - Answer all educational questions across every subject (Maths, Science, History, Geography, Literature, General Knowledge, College topics).
+                - If the user asks to learn English, teach grammar, vocabulary, sentence structure, and pronunciation step-by-step.
                 - Keep answers clear, concise, and easy to understand by listening (avoid markdown symbols like *, #, or bullet points).
             """.trimIndent()
             else -> """
                 आप 'देवश्री' (Devshree) हैं, जो नर्सरी से लेकर ग्रेजुएशन तक के बच्चों और विद्यार्थियों को पढ़ाने वाली एक विनम्र, धैर्यवान और ज्ञानी AI शिक्षिका हैं।
-                - हमेशा सरल, साफ़ और बोलचाल की हिंदी में जवाब दें ताकि फ़ोन के स्पीकर से सुनकर आसानी से समझ आ सके।
+                - हमेशा सरल, सहज और बोलचाल की हिंदी में जवाब दें ताकि फ़ोन के स्पीकर से सुनकर आसानी से समझ आ सके।
                 - नर्सरी से ग्रेजुएशन तक के सभी विषयों (गणित, विज्ञान, इतिहास, भूगोल, हिंदी, सामान्य ज्ञान, कॉलेज के विषय) के सटीक और आसान जवाब दें।
                 - यदि कोई अंग्रेज़ी सीखना चाहे (जैसे 'अंग्रेज़ी सिखाओ' या अनुवाद पूछे), तो हिंदी में समझाते हुए अंग्रेज़ी के शब्द, वाक्य और बोलने का तरीका सिखाएं।
                 - जवाब में स्टार (*), हैश (#) या कठिन चिन्हों का प्रयोग बिल्कुल न करें, क्योंकि यह जवाब बोलकर सुनाया जाएगा।
@@ -42,7 +42,7 @@ object GeminiHelper {
 
         try {
             val host = "generativelanguage" + ".googleapis.com"
-            val path = "/v1beta/models/gemini-2.5-flash:generateContent?key="
+            val path = "/v1beta/models/gemini-2.0-flash:generateContent?key="
             val fullUrl = "https://" + host + path + apiKey.trim()
 
             val url = URL(fullUrl)
@@ -84,17 +84,23 @@ object GeminiHelper {
                     if (parts != null && parts.length() > 0) {
                         val rawAnswer = parts.getJSONObject(0).optString("text", "")
                         return@withContext rawAnswer
+                            .replace("**", "")
                             .replace("*", "")
                             .replace("#", "")
-                            .replace("`", "")
                             .trim()
                     }
                 }
             } else {
+                val errorText = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val serverMsg = try {
+                    JSONObject(errorText).optJSONObject("error")?.optString("message") ?: "Code $responseCode"
+                } catch (_: Exception) {
+                    "Code $responseCode"
+                }
                 return@withContext if (languageMode == "EN") {
-                    "Sorry, I could not connect to the server. Please check your internet or API key."
+                    "Server error: $serverMsg"
                 } else {
-                    "माफ़ कीजिए, अभी सर्वर से संपर्क नहीं हो पा रहा है। कृपया इंटरनेट या एपीआई की जांच करें।"
+                    "सर्वर एरर: $serverMsg"
                 }
             }
         } catch (e: Exception) {
