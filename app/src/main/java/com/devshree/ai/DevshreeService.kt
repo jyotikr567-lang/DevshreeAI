@@ -1,5 +1,6 @@
 package com.devshree.ai
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,6 +9,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -25,6 +27,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.telephony.SmsManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -362,9 +365,160 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 speak(readLastSms())
             }
             else -> {
+                val quickCallTarget = extractQuickCallTarget(query)
+                if (quickCallTarget != null) {
+                    val found = findBestContactMatch(quickCallTarget)
+                    if (found != null) {
+                        speak("${found.first} ko call laga rahi hoon.")
+                        dialNumber(found.second)
+                        return
+                    }
+                }
                 askGeminiFast(query)
             }
         }
+    }
+
+    private fun extractQuickCallTarget(query: String): String? {
+        val lower = query.lowercase().trim()
+        if (lower.contains("message") || lower.contains("sms") || lower.contains("मैसेज") || lower.contains("संदेश")) {
+            return null
+        }
+
+        val patterns = listOf(
+            Regex("^call\\s+(?:to\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^dial\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:ko|ka)\\s+(?:call|phone)\\s+(?:karo|lagao|laga do|milao|kro)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:को|का)\\s+(?:कॉल|फ़ोन|फोन)\\s+(?:करो|लगाओ|लगा दो|मिलाओ)$")
+        )
+
+        for (p in patterns) {
+            val match = p.find(query.trim())
+            if (match != null) {
+                val rawName = match.groupValues[1].trim()
+                if (rawName.isNotEmpty() && rawName.split(Regex("\\s+")).size <= 3) {
+                    return rawName
+                }
+            }
+        }
+        return null
+    }
+
+    private fun transliterateHindiToEnglish(input: String): String {
+        val map = mapOf(
+            'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "ee", 'उ' to "u", 'ऊ' to "oo",
+            'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au",
+            'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh",
+            'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh",
+            'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+            'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+            'प' to "p", 'फ' to "f", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+            'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "v",
+            'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h",
+            'ा' to "a", 'ि' to "i", 'ी' to "ee", 'ु' to "u", 'ू' to "oo",
+            'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
+            'ं' to "n", 'ँ' to "n", 'ः' to "h", '्' to "",
+            'क़' to "k", 'ख़' to "kh", 'ग़' to "g", 'ज़' to "z", 'ड़' to "d", 'ढ़' to "dh", 'फ़' to "f"
+        )
+        val sb = StringBuilder()
+        for (i in input.indices) {
+            val ch = input[i]
+            val mapped = map[ch]
+            if (mapped != null) {
+                sb.append(mapped)
+                if (ch in 'क'..'ह' && i + 1 < input.length) {
+                    val next = input[i + 1]
+                    if (next in 'क'..'ह') {
+                        sb.append('a')
+                    }
+                }
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun getPhoneticKey(raw: String): String {
+        val roman = transliterateHindiToEnglish(raw).lowercase().replace(Regex("[^a-z]"), "")
+        if (roman.isEmpty()) return ""
+        return roman
+            .replace("ph", "f")
+            .replace("bh", "b")
+            .replace("gh", "g")
+            .replace("kh", "k")
+            .replace("th", "t")
+            .replace("dh", "d")
+            .replace("sh", "s")
+            .replace("ch", "c")
+            .replace("w", "v")
+            .replace("z", "j")
+            .replace("q", "k")
+            .replace(Regex("[aeiouy]"), "")
+            .replace(Regex("(.)\\1+"), "$1")
+    }
+
+    @SuppressLint("Range")
+    private fun findBestContactMatch(spokenTarget: String): Pair<String, String>? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+
+        val cleanTarget = spokenTarget
+            .replace(Regex("\\b(ji|bhai|sir|madam|ko|ka|ki|ke|जी|भाई|को|का)\\b", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (cleanTarget.isEmpty()) return null
+
+        val romanTarget = transliterateHindiToEnglish(cleanTarget).lowercase().trim()
+        val targetPhonetic = getPhoneticKey(cleanTarget)
+
+        var exactMatch: Pair<String, String>? = null
+        var startsWithMatch: Pair<String, String>? = null
+        var containsMatch: Pair<String, String>? = null
+        var phoneticMatch: Pair<String, String>? = null
+
+        try {
+            val cursor = contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null
+            )
+
+            cursor?.use {
+                while (it.moveToNext()) {
+                    val displayName = it.getString(it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)) ?: continue
+                    val phoneNumber = it.getString(it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)) ?: continue
+
+                    val contactRoman = transliterateHindiToEnglish(displayName).lowercase().trim()
+                    val contactWords = contactRoman.split(Regex("\\s+"))
+
+                    if (displayName.equals(cleanTarget, ignoreCase = true) || contactRoman == romanTarget) {
+                        exactMatch = Pair(displayName, phoneNumber)
+                        break
+                    }
+
+                    if (startsWithMatch == null && (contactRoman.startsWith(romanTarget) || contactWords.any { it == romanTarget })) {
+                        startsWithMatch = Pair(displayName, phoneNumber)
+                    }
+
+                    if (containsMatch == null && romanTarget.length >= 3 && contactRoman.contains(romanTarget)) {
+                        containsMatch = Pair(displayName, phoneNumber)
+                    }
+
+                    if (phoneticMatch == null && targetPhonetic.length >= 2) {
+                        val contactFullPhonetic = getPhoneticKey(displayName)
+                        val contactFirstWordPhonetic = getPhoneticKey(contactWords.firstOrNull() ?: "")
+                        if (contactFullPhonetic == targetPhonetic || contactFirstWordPhonetic == targetPhonetic) {
+                            phoneticMatch = Pair(displayName, phoneNumber)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        return exactMatch ?: startsWithMatch ?: containsMatch ?: phoneticMatch
     }
 
     @SuppressLint("Range")
@@ -382,10 +536,10 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        val contactNumber = findNumberInContacts(cleanedName)
-        if (contactNumber != null) {
-            speak("$cleanedName ko call laga rahi hoon.")
-            dialNumber(contactNumber)
+        val contactMatch = findBestContactMatch(cleanedName)
+        if (contactMatch != null) {
+            speak("${contactMatch.first} ko call laga rahi hoon.")
+            dialNumber(contactMatch.second)
             return
         }
 
@@ -396,40 +550,33 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        speak("Maaf kijiyega, $cleanedName ka number contacts ya call history mein nahi mila.")
-    }
-
-    @SuppressLint("Range")
-    private fun findNumberInContacts(nameQuery: String): String? {
-        return try {
-            val cursor = contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                arrayOf("%$nameQuery%"),
-                null
-            )
-            cursor?.use {
-                if (it.moveToFirst()) it.getString(it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)) else null
-            }
-        } catch (e: Exception) {
-            null
-        }
+        speak("Maaf kijiyega, $cleanedName ka number contacts mein nahi mila.")
     }
 
     @SuppressLint("Range")
     private fun findNumberInCallLog(nameQuery: String): String? {
         return try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+                return null
+            }
+            val romanQuery = transliterateHindiToEnglish(nameQuery).lowercase()
             val cursor = contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER),
-                "${CallLog.Calls.CACHED_NAME} LIKE ?",
-                arrayOf("%$nameQuery%"),
+                null, null,
                 "${CallLog.Calls.DATE} DESC"
             )
             cursor?.use {
-                if (it.moveToFirst()) it.getString(it.getColumnIndex(CallLog.Calls.NUMBER)) else null
+                while (it.moveToNext()) {
+                    val cached = it.getString(it.getColumnIndex(CallLog.Calls.CACHED_NAME)) ?: continue
+                    val num = it.getString(it.getColumnIndex(CallLog.Calls.NUMBER)) ?: continue
+                    val cachedRoman = transliterateHindiToEnglish(cached).lowercase()
+                    if (cachedRoman.contains(romanQuery) || getPhoneticKey(cached) == getPhoneticKey(nameQuery)) {
+                        return num
+                    }
+                }
             }
+            null
         } catch (e: Exception) {
             null
         }
@@ -480,7 +627,9 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
 
         val digits = namePart.replace(Regex("[^0-9+]"), "")
-        val number = if (digits.length >= 10) digits else (findNumberInContacts(namePart) ?: findNumberInCallLog(namePart))
+        val contactMatch = if (digits.length >= 10) Pair(digits, digits) else findBestContactMatch(namePart)
+        val number = contactMatch?.second ?: findNumberInCallLog(namePart)
+        val finalDisplayName = contactMatch?.first ?: namePart
 
         if (number == null) {
             speak("$namePart ka number nahi mila, isliye message nahi bhej saki.")
@@ -494,7 +643,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 SmsManager.getDefault()
             }
             smsManager.sendTextMessage(number, null, bodyPart, null, null)
-            speak("$namePart ko message bhej diya gaya hai.")
+            speak("$finalDisplayName ko message bhej diya gaya hai.")
         } catch (e: Exception) {
             speak("Message bhejne mein dikkat aayi, kripya SMS permission check karein.")
         }
@@ -607,10 +756,12 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             1. NEVER say your name is Devas, Dev, or anything else. Your name is ONLY 'Devshree'.
             2. DO NOT introduce yourself unless the user directly asks 'What is your name' or 'Who are you'. Answer the question directly.
             3. Keep answers short (1-2 lines), clear, and without markdown symbols (* or #).
-            4. If user wants to CALL someone (e.g., 'Rahul ko call lagao' or 'Call Papa'), reply ONLY:
-               ACTION:CALL|ContactName
-            5. If user wants to send SMS/MESSAGE (e.g., 'Rahul ko message bhejo ki main raste mein hoon'), reply ONLY:
-               ACTION:SMS|ContactName|MessageText
+            4. If user wants to CALL someone (e.g., 'Rahul ko call lagao' or 'राहुल को कॉल करो'), ALWAYS transliterate ContactName into English letters and reply ONLY:
+               ACTION:CALL|ContactNameInEnglish
+               (Example: ACTION:CALL|Rahul)
+            5. If user wants to send SMS/MESSAGE (e.g., 'Rahul ko message bhejo ki main raste mein hoon'), ALWAYS transliterate ContactName into English letters and reply ONLY:
+               ACTION:SMS|ContactNameInEnglish|MessageText
+               (Example: ACTION:SMS|Rahul|Main raste mein hoon)
             6. $langInstruction
         """.trimIndent()
 
