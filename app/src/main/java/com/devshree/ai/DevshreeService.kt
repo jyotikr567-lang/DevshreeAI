@@ -506,9 +506,14 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
 
         thread {
-            val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+            val models = listOf(
+                "gemini-3-flash-preview",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
+            )
             var successReply: String? = null
             var lastErrorCode = 0
+            var lastExceptionMsg = ""
             val host = "generativelanguage" + ".googleapis.com"
 
             for (model in models) {
@@ -518,8 +523,8 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                     val conn = url.openConnection() as HttpURLConnection
                     conn.requestMethod = "POST"
                     conn.setRequestProperty("Content-Type", "application/json")
-                    conn.connectTimeout = 3500
-                    conn.readTimeout = 6000
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 10000
                     conn.doOutput = true
 
                     val fullPrompt = "Your name is Devshree. Give a very short, direct answer in 1-2 lines without markdown stars (*). $langInstruction Question: $prompt"
@@ -533,11 +538,8 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                             })
                         })
                         put("generationConfig", JSONObject().apply {
-                            put("maxOutputTokens", 120)
-                            put("temperature", 0.4)
-                            if (model.contains("2.5")) {
-                                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                            }
+                            put("maxOutputTokens", 150)
+                            put("temperature", 0.5)
                         })
                     }
 
@@ -558,6 +560,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                         break
                     }
                 } catch (e: Exception) {
+                    lastExceptionMsg = e.javaClass.simpleName
                     e.printStackTrace()
                 }
             }
@@ -566,9 +569,13 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 if (!successReply.isNullOrEmpty()) {
                     speak(successReply)
                 } else if (lastErrorCode == 400 || lastErrorCode == 403) {
-                    speak("Aapki Gemini API key galat hai ya expire ho gayi hai, kripya nayi key daalein.")
+                    speak("Aapki Gemini API key galat hai ya block hai, kripya nayi key daalein.")
+                } else if (lastErrorCode == 429) {
+                    speak("API key ki free limit poori ho gayi hai, thodi der baad try karein.")
+                } else if (lastErrorCode != 0) {
+                    speak("Server error code $lastErrorCode aaya hai.")
                 } else {
-                    speak("Internet slow hai ya server se sampark nahi ho paya, kripya dobara bolein.")
+                    speak("Internet connection error $lastExceptionMsg aaya hai, kripya mobile data check karein.")
                 }
             }
         }
