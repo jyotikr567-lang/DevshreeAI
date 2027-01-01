@@ -140,7 +140,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         if (!isRunning) return
         mainHandler.post {
             try {
-                // जब YouTube या कोई अन्य मीडिया चल रहा हो और बातचीत चालू न हो, तो माइक शांत रखें
                 if (audioManager.isMusicActive && !isInConversation && !isSpeaking) {
                     speechRecognizer?.cancel()
                     mainHandler.postDelayed({ startFastListening() }, 1500)
@@ -170,6 +169,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
