@@ -54,7 +54,11 @@ object GeminiHelper {
 
         for (model in models) {
             try {
-                val url = URL("https://googleapis.com{apiKey.trim()}")
+                val host = "generativelanguage" + ".googleapis.com"
+                val path = "/v1beta/models/$model:generateContent?key="
+                val fullUrl = "https://" + host + path + apiKey.trim()
+                val url = URL(fullUrl)
+
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
