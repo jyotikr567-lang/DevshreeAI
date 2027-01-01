@@ -6,23 +6,9 @@ import android.content.Intent
 import android.provider.Telephony
 
 class SmsReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Telephony.Sms.Intents.SMS_RECEIVED_ACTION) {
-            val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
-            if (messages.isNullOrEmpty()) return
-
-            val sender = messages[0].displayOriginatingAddress ?: "Unknown"
-            val fullBody = StringBuilder()
-            for (msg in messages) {
-                fullBody.append(msg.messageBody ?: "")
-            }
-
-            val serviceIntent = Intent(context, DevshreeService::class.java).apply {
-                action = DevshreeService.ACTION_READ_SMS
-                putExtra("sms_sender", sender)
-                putExtra("sms_body", fullBody.toString())
-            }
-            context.startForegroundService(serviceIntent)
+    override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action == Telephony.Sms.Intents.SMS_RECEIVED_ACTION) {
+            // नया SMS Inbox में सेव होने पर DevshreeService अपने आप readLastSms() से पढ़ लेगी
         }
     }
 }
