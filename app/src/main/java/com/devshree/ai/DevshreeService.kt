@@ -50,6 +50,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     private lateinit var audioManager: AudioManager
 
     private var isInConversation = false
+    private var isDeepSleep = false
     private var isSpeaking = false
     private var isBeepMuted = false
     private var noMatchCount = 0
@@ -68,7 +69,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        startForegroundNotification()
+        startForegroundNotification("Devshree Sun Rahi Hai ('Devshree' bolein)")
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioManager.mode = AudioManager.MODE_NORMAL
@@ -77,6 +78,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         initSpeechRecognizer()
     }
 
+    // Permanent Fix: Mic ke poore listening loop mein system/notification tun-tun beep ko mute rakhna
     private fun muteBeepSound() {
         if (!isBeepMuted) {
             try {
@@ -97,26 +99,45 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun releaseMicCompletely() {
+        mainHandler.post {
+            try {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+            } catch (_: Exception) {
+                speechRecognizer = null
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 isRunning = false
                 isInConversation = false
+                isDeepSleep = false
                 unmuteBeepSound()
-                speechRecognizer?.destroy()
+                releaseMicCompletely()
                 tts.stop()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_WAKE_UP -> {
-                speechRecognizer?.cancel()
+                isRunning = true
+                isDeepSleep = false
                 isInConversation = true
                 noMatchCount = 0
-                speak("Haan, boliye?")
+                startForegroundNotification("Devshree Active Hai - Boliye...")
+                initSpeechRecognizer()
+                speak("Ji, main Devshree hoon, aapki digital teacher. Bataiye?")
             }
             ACTION_START -> {
                 isRunning = true
+                isDeepSleep = false
+                startForegroundNotification("Devshree Sun Rahi Hai ('Devshree' bolein)")
                 startFastListening()
             }
         }
@@ -126,7 +147,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts.language = Locale("hi", "IN")
-            tts.setSpeechRate(1.1f)
+            tts.setSpeechRate(1.0f)
 
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
@@ -140,12 +161,16 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
 
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
-                    mainHandler.postDelayed({ startFastListening() }, 600)
+                    if (!isDeepSleep && isRunning) {
+                        mainHandler.postDelayed({ startFastListening() }, 500)
+                    }
                 }
 
                 override fun onError(utteranceId: String?) {
                     isSpeaking = false
-                    mainHandler.postDelayed({ startFastListening() }, 600)
+                    if (!isDeepSleep && isRunning) {
+                        mainHandler.postDelayed({ startFastListening() }, 500)
+                    }
                 }
             })
 
@@ -166,46 +191,62 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun startFastListening() {
-        if (!isRunning || isSpeaking) return
+        if (!isRunning || isSpeaking || isDeepSleep) return
         mainHandler.post {
             try {
-                if (audioManager.isMusicActive && !isInConversation) {
-                    speechRecognizer?.cancel()
-                    mainHandler.postDelayed({ startFastListening() }, 1500)
+                // YouTube ya koi media chal raha ho toh mic bilkul band rakhein taaki video pause na ho
+                if (audioManager.isMusicActive) {
+                    enterDeepSleep("Media chal raha hai - Jagane ke liye yahan tap karein")
                     return@post
                 }
 
-                muteBeepSound()
+                if (speechRecognizer == null) {
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                    speechRecognizer?.setRecognitionListener(recognitionListener)
+                }
 
+                muteBeepSound()
                 speechRecognizer?.cancel()
+
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
+                    // Dheemi awaaz (whisper) pakadne ke liye settings
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
                 }
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
                 e.printStackTrace()
+                mainHandler.postDelayed({ startFastListening() }, 1000)
             }
         }
     }
 
+    private fun enterDeepSleep(reasonText: String) {
+        isInConversation = false
+        isDeepSleep = true
+        unmuteBeepSound()
+        releaseMicCompletely()
+        startForegroundNotification(reasonText)
+    }
+
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
-            mainHandler.postDelayed({ unmuteBeepSound() }, 250)
+            // Beep ko unmute NA karein taaki baar-baar tun-tun awaaz na aaye
         }
+
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {
-            muteBeepSound()
-        }
-        override fun onEvent(eventType: Int, params: Bundle?) {}
+        override fun onEndOfSpeech() {}
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (isDeepSleep || !isRunning) return
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val partialText = matches?.firstOrNull()?.lowercase()?.trim() ?: return
 
@@ -224,37 +265,43 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 speechRecognizer?.cancel()
                 isInConversation = true
                 noMatchCount = 0
-                speak("Haan, boliye?")
+                startForegroundNotification("Devshree Active Hai - Boliye...")
+                speak("Ji, main Devshree hoon, aapki digital teacher. Bataiye?")
             }
         }
 
         override fun onResults(results: Bundle?) {
-            unmuteBeepSound()
-            if (isSpeaking) return
+            if (isSpeaking || isDeepSleep || !isRunning) return
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val finalText = matches?.firstOrNull()?.trim() ?: ""
+            val finalText = matches?.firstOrNull { text ->
+                wakeWordsList.any { w -> text.lowercase().contains(w) }
+            } ?: matches?.firstOrNull()?.trim() ?: ""
 
             if (finalText.isBlank()) {
                 startFastListening()
                 return
             }
 
-            val lowerText = finalText.lowercase()
+            val lowerText = finalText.lowercase().trim()
             val wordCount = lowerText.split(Regex("\\s+")).size
             noMatchCount = 0
 
+            // 1. Exact Wake Word bola gaya ho
             if (isExactWakeWord(lowerText)) {
                 isInConversation = true
-                speak("Haan, boliye?")
+                startForegroundNotification("Devshree Active Hai - Boliye...")
+                speak("Ji, main Devshree hoon, aapki digital teacher. Bataiye?")
                 return
             }
 
+            // 2. Sleep mode mein sirf Wake Word ka intezaar karegi
             if (!isInConversation) {
                 if (isWakeWordDetected(lowerText)) {
                     isInConversation = true
+                    startForegroundNotification("Devshree Active Hai - Boliye...")
                     val stripped = stripWakeWord(finalText)
                     if (stripped.isBlank()) {
-                        speak("Haan, boliye?")
+                        speak("Ji, main Devshree hoon, aapki digital teacher. Bataiye?")
                     } else {
                         routeCommand(stripped)
                     }
@@ -264,73 +311,85 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 return
             }
 
+            // 3. Sleep Mode Command ("That's all", "Bye", "We are done", "Bas", etc.)
             if (isEndConversationCommand(lowerText) && wordCount <= 5) {
                 isInConversation = false
+                startForegroundNotification("Sleep Mode - 'Devshree' bolein ya tap karein")
                 speak("Theek hai, zaroorat ho toh Devshree boliyega.")
                 return
             }
 
+            // 4. Interrupt Command
             if (isInterruptCommand(lowerText) && wordCount <= 3) {
                 speak("Ji, main sun rahi hoon, aage boliye?")
                 return
             }
 
+            // 5. Normal Question ya Phone Control Command
             val cleanQuery = stripWakeWord(finalText)
             if (cleanQuery.isBlank()) {
-                speak("Haan, boliye?")
+                speak("Ji, boliye?")
             } else {
                 routeCommand(cleanQuery)
             }
         }
 
         override fun onError(error: Int) {
-            unmuteBeepSound()
-            if (!isRunning || isSpeaking) return
+            if (!isRunning || isSpeaking || isDeepSleep) return
             if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
                 initSpeechRecognizer()
             }
             if (isInConversation) {
                 noMatchCount++
-                if (noMatchCount >= 5) {
+                if (noMatchCount >= 6) {
                     isInConversation = false
                     noMatchCount = 0
+                    startForegroundNotification("Sleep Mode - 'Devshree' bolein")
                 }
             }
-            mainHandler.postDelayed({ startFastListening() }, 300)
+            mainHandler.postDelayed({ startFastListening() }, 400)
         }
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
+    // Sleep mode keywords (Aapke bataye hue + Recommended)
     private fun isEndConversationCommand(text: String): Boolean {
         val exitWords = listOf(
-            "bye", "buy", "bai", "goodbye", "good bye", "good buy", "बाय", "बाई",
-            "that's all", "thats all", "that soul", "that's it", "thats it", "that sit",
-            "we are done", "we're done", "were done", "i am done", "i'm done",
-            "in done", "all done", "over and out", "over & out", "work done",
-            "standby", "stand by", "stand buy", "take a break", "take break",
-            "go to sleep", "go sleep", "rest now", "no more questions", "nothing else",
-            "see you", "cu", "see ya", "thank you", "thanks", "thank u",
-            "dhanyawad", "shukriya", "धन्यवाद", "शुक्रिया",
-            "alvida", "alwida", "bas itna hi", "bus itna hi",
-            "baat khatam", "bat khatam", "kaam ho gaya", "kam ho gaya",
-            "ab aaram karo", "ab jao", "अलविदा", "बस इतना ही", "बात खत्म"
+            "that's all", "thats all", "that is all", "that soul",
+            "bye", "goodbye", "good bye", "bye bye", "बाय", "बाई",
+            "we are done", "we're done", "were done", "i am done", "i'm done", "done",
+            "bas", "bas karo", "ho gaya", "kaam ho gaya", "बस", "हो गया",
+            "ruko", "ab ruk jao", "chup", "chup ho jao", "रुको", "चुप",
+            "stop", "stop listening", "sleep", "so jao", "सो जाओ",
+            "thank you devshree", "thanks devshree",
+            "shukriya", "dhanyawad", "शुक्रिया", "धन्यवाद",
+            "alvida", "अलविदा", "good night"
         )
         return exitWords.any { text.contains(it) }
     }
 
     private fun isInterruptCommand(text: String): Boolean {
-        val stopWords = listOf(
-            "stop", "top", "istop", "bas", "bus", "buss",
-            "ruko", "ruk jao", "chup", "quiet", "hold on", "wait",
-            "स्टॉप", "बस", "रुको", "चुप"
-        )
+        val stopWords = listOf("stop", "bas", "ruko", "chup", "quiet", "hold on", "wait", "रुकिए", "बस", "रुको", "चुप")
         return stopWords.any { text.contains(it) }
     }
 
+    // Aapke bataye hue exact Wake Words (bina akela "dev" ya "devas" ke)
     private val wakeWordsList = listOf(
-        "hey devshree", "hey dev shri", "hey devshri", "o devshree",
-        "devshree", "dev shri", "devshri", "aishri", "aishree", "hey shri",
-        "hey devas", "devas", "hey dev", "dev", "debshree", "dev sri",
-        "हे देवश्री", "देवश्री", "हे देव श्री", "देवांश", "देवास", "देव", "देव श्री"
+        "devshree",
+        "hey devshree",
+        "ye devshree",
+        "a devshree",
+        "dev shri",
+        "hey dev shri",
+        "ye dev shri",
+        "a dev shri",
+        "devshri",
+        "देवश्री",
+        "हे देवश्री",
+        "ये देवश्री",
+        "ए देवश्री",
+        "देव श्री"
     )
 
     private fun isWakeWordDetected(text: String): Boolean {
@@ -369,6 +428,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 if (quickCallTarget != null) {
                     val found = findBestContactMatch(quickCallTarget)
                     if (found != null) {
+                        enterDeepSleep("Call chal rahi hai - Wapas jagane ke liye tap karein")
                         speak("${found.first} ko call laga rahi hoon.")
                         dialNumber(found.second)
                         return
@@ -384,14 +444,12 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         if (lower.contains("message") || lower.contains("sms") || lower.contains("मैसेज") || lower.contains("संदेश")) {
             return null
         }
-
         val patterns = listOf(
             Regex("^call\\s+(?:to\\s+)?(.+)$", RegexOption.IGNORE_CASE),
             Regex("^dial\\s+(.+)$", RegexOption.IGNORE_CASE),
-            Regex("^(.+?)\\s+(?:ko|ka)\\s+(?:call|phone)\\s+(?:karo|lagao|laga do|milao|kro)$", RegexOption.IGNORE_CASE),
-            Regex("^(.+?)\\s+(?:को|का)\\s+(?:कॉल|फ़ोन|फोन)\\s+(?:करो|लगाओ|लगा दो|मिलाओ)$")
+            Regex("^(.+?)\\s+(?:ko|ka)\\s+(?:call|phone)\\s+(?:karo|lagao|laga do|milao)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:को|का)\\s+(?:कॉल|फोन|फ़ोन)\\s+(?:करो|लगाओ|लगा दो|मिलाओ)$")
         )
-
         for (p in patterns) {
             val match = p.find(query.trim())
             if (match != null) {
@@ -418,7 +476,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             'ा' to "a", 'ि' to "i", 'ी' to "ee", 'ु' to "u", 'ू' to "oo",
             'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
             'ं' to "n", 'ँ' to "n", 'ः' to "h", '्' to "",
-            'क़' to "k", 'ख़' to "kh", 'ग़' to "g", 'ज़' to "z", 'ड़' to "d", 'ढ़' to "dh", 'फ़' to "f"
+            'क़' to "k", 'ख़' to "kh", 'ग़' to "g", 'ज़' to "z", 'ड़' to "d", 'ढ़' to "dh", 'फ़' to "f"
         )
         val sb = StringBuilder()
         for (i in input.indices) {
@@ -428,9 +486,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 sb.append(mapped)
                 if (ch in 'क'..'ह' && i + 1 < input.length) {
                     val next = input[i + 1]
-                    if (next in 'क'..'ह') {
-                        sb.append('a')
-                    }
+                    if (next in 'क'..'ह') sb.append('a')
                 }
             } else {
                 sb.append(ch)
@@ -443,17 +499,9 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         val roman = transliterateHindiToEnglish(raw).lowercase().replace(Regex("[^a-z]"), "")
         if (roman.isEmpty()) return ""
         return roman
-            .replace("ph", "f")
-            .replace("bh", "b")
-            .replace("gh", "g")
-            .replace("kh", "k")
-            .replace("th", "t")
-            .replace("dh", "d")
-            .replace("sh", "s")
-            .replace("ch", "c")
-            .replace("w", "v")
-            .replace("z", "j")
-            .replace("q", "k")
+            .replace("ph", "f").replace("bh", "b").replace("gh", "g").replace("kh", "k")
+            .replace("th", "t").replace("dh", "d").replace("sh", "s").replace("ch", "c")
+            .replace("w", "v").replace("z", "j").replace("q", "k")
             .replace(Regex("[aeiouy]"), "")
             .replace(Regex("(.)\\1+"), "$1")
     }
@@ -463,7 +511,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             return null
         }
-
         val cleanTarget = spokenTarget
             .replace(Regex("\\b(ji|bhai|sir|madam|ko|ka|ki|ke|जी|भाई|को|का)\\b", RegexOption.IGNORE_CASE), "")
             .trim()
@@ -483,7 +530,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
                 null, null, null
             )
-
             cursor?.use {
                 while (it.moveToNext()) {
                     val displayName = it.getString(it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)) ?: continue
@@ -496,15 +542,12 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                         exactMatch = Pair(displayName, phoneNumber)
                         break
                     }
-
-                    if (startsWithMatch == null && (contactRoman.startsWith(romanTarget) || contactWords.any { it == romanTarget })) {
+                    if (startsWithMatch == null && (contactRoman.startsWith(romanTarget) || contactWords.any { w -> w.startsWith(romanTarget) })) {
                         startsWithMatch = Pair(displayName, phoneNumber)
                     }
-
                     if (containsMatch == null && romanTarget.length >= 3 && contactRoman.contains(romanTarget)) {
                         containsMatch = Pair(displayName, phoneNumber)
                     }
-
                     if (phoneticMatch == null && targetPhonetic.length >= 2) {
                         val contactFullPhonetic = getPhoneticKey(displayName)
                         val contactFirstWordPhonetic = getPhoneticKey(contactWords.firstOrNull() ?: "")
@@ -517,39 +560,36 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         } catch (e: Exception) {
             e.printStackTrace()
         }
-
         return exactMatch ?: startsWithMatch ?: containsMatch ?: phoneticMatch
     }
 
-    @SuppressLint("Range")
     private fun executeCallByNameOrNumber(target: String) {
         val cleanedName = target.trim()
         if (cleanedName.isEmpty()) {
             speak("Kisko call karna hai, naam ya number batayein.")
             return
         }
-
         val digits = cleanedName.replace(Regex("[^0-9+]"), "")
         if (digits.length >= 10) {
+            enterDeepSleep("Call chal rahi hai - Wapas jagane ke liye tap karein")
             speak("$digits par call laga rahi hoon.")
             dialNumber(digits)
             return
         }
-
         val contactMatch = findBestContactMatch(cleanedName)
         if (contactMatch != null) {
+            enterDeepSleep("Call chal rahi hai - Wapas jagane ke liye tap karein")
             speak("${contactMatch.first} ko call laga rahi hoon.")
             dialNumber(contactMatch.second)
             return
         }
-
         val callLogNumber = findNumberInCallLog(cleanedName)
         if (callLogNumber != null) {
+            enterDeepSleep("Call chal rahi hai - Wapas jagane ke liye tap karein")
             speak("Call history se $cleanedName ko call laga rahi hoon.")
             dialNumber(callLogNumber)
             return
         }
-
         speak("Maaf kijiyega, $cleanedName ka number contacts mein nahi mila.")
     }
 
@@ -563,8 +603,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             val cursor = contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER),
-                null, null,
-                "${CallLog.Calls.DATE} DESC"
+                null, null, "${CallLog.Calls.DATE} DESC"
             )
             cursor?.use {
                 while (it.moveToNext()) {
@@ -577,7 +616,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 }
             }
             null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -588,18 +627,17 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             val cursor = contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER),
-                null, null,
-                "${CallLog.Calls.DATE} DESC"
+                null, null, "${CallLog.Calls.DATE} DESC"
             )
             cursor?.use {
                 if (it.moveToFirst()) {
                     val name = it.getString(it.getColumnIndex(CallLog.Calls.CACHED_NAME))
                     val num = it.getString(it.getColumnIndex(CallLog.Calls.NUMBER))
-                    val caller = if (!name.isNullOrBlank()) name else num
+                    val caller = if (name.isNullOrBlank()) num else name
                     "Aakhiri call $caller ka tha."
                 } else "Call history mein koi call nahi hai."
             } ?: "Call history nahi padh saki."
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             "Call history padhne ki permission nahi mili hai."
         }
     }
@@ -611,7 +649,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             speak("Call karne ki permission Settings mein jaakar allow karein.")
         }
     }
@@ -620,12 +658,10 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     private fun executeSendSms(recipient: String, messageBody: String) {
         val namePart = recipient.trim()
         val bodyPart = messageBody.trim()
-
         if (namePart.isEmpty() || bodyPart.isEmpty()) {
             speak("Message bhejne ke liye naam aur sandesh dono batayein.")
             return
         }
-
         val digits = namePart.replace(Regex("[^0-9+]"), "")
         val contactMatch = if (digits.length >= 10) Pair(digits, digits) else findBestContactMatch(namePart)
         val number = contactMatch?.second ?: findNumberInCallLog(namePart)
@@ -635,16 +671,15 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             speak("$namePart ka number nahi mila, isliye message nahi bhej saki.")
             return
         }
-
         try {
-            val smsManager: SmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 this.getSystemService(SmsManager::class.java) ?: SmsManager.getDefault()
             } else {
                 SmsManager.getDefault()
             }
             smsManager.sendTextMessage(number, null, bodyPart, null, null)
             speak("$finalDisplayName ko message bhej diya gaya hai.")
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             speak("Message bhejne mein dikkat aayi, kripya SMS permission check karein.")
         }
     }
@@ -655,8 +690,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
             val cursor = contentResolver.query(
                 Telephony.Sms.Inbox.CONTENT_URI,
                 arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY),
-                null, null,
-                "${Telephony.Sms.DATE} DESC"
+                null, null, "${Telephony.Sms.DATE} DESC"
             )
             cursor?.use {
                 if (it.moveToFirst()) {
@@ -665,75 +699,8 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                     "Aakhiri message $sender ka hai: $body"
                 } else "Inbox mein koi message nahi hai."
             } ?: "Message nahi padh saki."
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             "SMS padhne ki permission nahi mili hai."
-        }
-    }
-
-    private fun tryCallGeminiModel(host: String, model: String, apiKey: String, jsonBody: String): Pair<Int, String?> {
-        val cleanModel = model.removePrefix("models/")
-        val fullUrl = "https://$host/v1beta/models/$cleanModel:generateContent?key=$apiKey"
-        val url = URL(fullUrl)
-        val conn = url.openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        conn.connectTimeout = 10000
-        conn.readTimeout = 12000
-        conn.doOutput = true
-
-        OutputStreamWriter(conn.outputStream, "UTF-8").use {
-            it.write(jsonBody)
-            it.flush()
-        }
-        val code = conn.responseCode
-        if (code == 200) {
-            val responseText = conn.inputStream.bufferedReader().readText()
-            val jsonResponse = JSONObject(responseText)
-            val reply = jsonResponse.getJSONArray("candidates")
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-                .getJSONObject(0)
-                .getString("text")
-                .replace("**", "")
-                .replace("*", "")
-                .replace("#", "")
-                .trim()
-            return Pair(200, reply)
-        }
-        return Pair(code, null)
-    }
-
-    private fun fetchAvailableModelFromServer(host: String, apiKey: String): String? {
-        return try {
-            val listUrl = URL("https://$host/v1beta/models?key=$apiKey")
-            val conn = listUrl.openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            if (conn.responseCode == 200) {
-                val res = conn.inputStream.bufferedReader().readText()
-                val modelsArr = JSONObject(res).optJSONArray("models") ?: return null
-                var fallbackModel: String? = null
-                for (i in 0 until modelsArr.length()) {
-                    val mObj = modelsArr.getJSONObject(i)
-                    val name = mObj.optString("name", "")
-                    val methods = mObj.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
-                    if (methods.contains("generateContent") && name.contains("gemini") &&
-                        !name.contains("image") && !name.contains("tts") && !name.contains("live") && !name.contains("embedding")
-                    ) {
-                        val clean = name.removePrefix("models/")
-                        if (clean.contains("flash") || clean.contains("helium") || clean.contains("hydrogen")) {
-                            return clean
-                        }
-                        if (fallbackModel == null) fallbackModel = clean
-                    }
-                }
-                return fallbackModel
-            }
-            null
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -751,27 +718,28 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
 
         val systemRules = """
-            You are 'Devshree', a smart Android voice assistant.
+            You are 'Devshree', a smart AI Digital Teacher and voice assistant.
             STRICT RULES:
             1. NEVER say your name is Devas, Dev, or anything else. Your name is ONLY 'Devshree'.
-            2. DO NOT introduce yourself unless the user directly asks 'What is your name' or 'Who are you'. Answer the question directly.
-            3. Keep answers short (1-2 lines), clear, and without markdown symbols (* or #).
-            4. If user wants to CALL someone (e.g., 'Rahul ko call lagao' or 'राहुल को कॉल करो'), ALWAYS transliterate ContactName into English letters and reply ONLY:
+            2. If user asks your name or introduction ("Tum kaun ho?", "Who are you?"), reply ONLY: "Main Devshree hoon. Main aapki digital teacher hoon." (or in English: "I am Devshree. I am your digital teacher.").
+            3. Keep educational answers clear, simple, and short (2-3 lines) without markdown symbols (* or #).
+            4. If user wants to CALL someone (e.g., 'Rahul ko call lagao' or 'Call Rahul'), reply ONLY:
                ACTION:CALL|ContactNameInEnglish
-               (Example: ACTION:CALL|Rahul)
-            5. If user wants to send SMS/MESSAGE (e.g., 'Rahul ko message bhejo ki main raste mein hoon'), ALWAYS transliterate ContactName into English letters and reply ONLY:
+            5. If user wants to send SMS/MESSAGE (e.g., 'Rahul ko message bhejo ki main raste mein hoon'), reply ONLY:
                ACTION:SMS|ContactNameInEnglish|MessageText
-               (Example: ACTION:SMS|Rahul|Main raste mein hoon)
-            6. $langInstruction
+            6. If user wants to search a video on YouTube (e.g., 'YouTube par Hanuman Chalisa dhundho' or 'Search ABCD rhymes on YouTube'), reply ONLY:
+               ACTION:YOUTUBE|SearchQuery
+            7. If user wants to open an app (e.g., 'YouTube kholo', 'Open WhatsApp'), reply ONLY:
+               ACTION:OPEN_APP|AppName
+            8. If user wants to turn torch/flashlight ON or OFF, reply ONLY:
+               ACTION:TORCH|ON or ACTION:TORCH|OFF
+            9. If user wants to change volume, reply ONLY:
+               ACTION:VOLUME|UP or ACTION:VOLUME|DOWN or ACTION:VOLUME|MUTE or ACTION:VOLUME|UNMUTE
+            10. $langInstruction
         """.trimIndent()
 
         thread {
-            val models = listOf(
-                "gemini-3.5-flash-lite",
-                "gemini-3.8-flash",
-                "gemini-helium",
-                "gemini-4-hydrogen"
-            )
+            val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
             var successReply: String? = null
             var lastErrorCode = 0
             var lastExceptionMsg = ""
@@ -791,36 +759,47 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                     })
                 })
                 put("generationConfig", JSONObject().apply {
-                    put("maxOutputTokens", 180)
+                    put("maxOutputTokens", 220)
                     put("temperature", 0.4)
                 })
             }.toString()
 
             for (model in models) {
                 try {
-                    val result = tryCallGeminiModel(host, model, apiKey, jsonBody)
-                    lastErrorCode = result.first
-                    if (lastErrorCode == 200 && !result.second.isNullOrEmpty()) {
-                        successReply = result.second
-                        break
+                    val fullUrl = "https://$host/v1beta/models/$model:generateContent?key=$apiKey"
+                    val conn = URL(fullUrl).openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 12000
+                    conn.doOutput = true
+
+                    OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                        it.write(jsonBody)
+                        it.flush()
+                    }
+
+                    lastErrorCode = conn.responseCode
+                    if (lastErrorCode == 200) {
+                        val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                        val reply = JSONObject(responseText)
+                            .getJSONArray("candidates")
+                            .getJSONObject(0)
+                            .getJSONObject("content")
+                            .getJSONArray("parts")
+                            .getJSONObject(0)
+                            .getString("text")
+                            .replace("**", "")
+                            .replace("*", "")
+                            .replace("#", "")
+                            .trim()
+                        if (reply.isNotEmpty()) {
+                            successReply = reply
+                            break
+                        }
                     }
                 } catch (e: Exception) {
                     lastExceptionMsg = e.javaClass.simpleName
-                }
-            }
-
-            if (successReply == null && lastErrorCode == 404) {
-                val detectedModel = fetchAvailableModelFromServer(host, apiKey)
-                if (!detectedModel.isNullOrEmpty()) {
-                    try {
-                        val result = tryCallGeminiModel(host, detectedModel, apiKey, jsonBody)
-                        lastErrorCode = result.first
-                        if (lastErrorCode == 200) {
-                            successReply = result.second
-                        }
-                    } catch (e: Exception) {
-                        lastExceptionMsg = e.javaClass.simpleName
-                    }
                 }
             }
 
@@ -840,6 +819,42 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                                 speak("Message bhejne ke liye naam aur sandesh dono batayein.")
                             }
                         }
+                        reply.startsWith("ACTION:YOUTUBE|") -> {
+                            val query = reply.removePrefix("ACTION:YOUTUBE|").trim()
+                            val opened = PhoneActionHelper.searchYouTube(this@DevshreeService, query)
+                            if (opened) {
+                                enterDeepSleep("YouTube chal raha hai - Jagane ke liye tap karein")
+                                speak("YouTube par $query khol rahi hoon.")
+                            } else {
+                                speak("YouTube kholne mein dikkat aayi.")
+                            }
+                        }
+                        reply.startsWith("ACTION:OPEN_APP|") -> {
+                            val appName = reply.removePrefix("ACTION:OPEN_APP|").trim()
+                            val opened = PhoneActionHelper.openApp(this@DevshreeService, appName)
+                            if (opened) {
+                                if (appName.lowercase().contains("youtube") || appName.lowercase().contains("video") || appName.lowercase().contains("spotify")) {
+                                    enterDeepSleep("$appName chal raha hai - Jagane ke liye tap karein")
+                                }
+                                speak("$appName khol rahi hoon.")
+                            } else {
+                                speak("Mujhe phone mein $appName app nahi mili.")
+                            }
+                        }
+                        reply.startsWith("ACTION:TORCH|") -> {
+                            val state = reply.removePrefix("ACTION:TORCH|").trim().uppercase()
+                            val done = PhoneActionHelper.toggleTorch(this@DevshreeService, state == "ON")
+                            if (done) {
+                                speak(if (state == "ON") "Torch on kar di hai." else "Torch band kar di hai.")
+                            } else {
+                                speak("Torch control karne mein dikkat aayi.")
+                            }
+                        }
+                        reply.startsWith("ACTION:VOLUME|") -> {
+                            val action = reply.removePrefix("ACTION:VOLUME|").trim()
+                            PhoneActionHelper.controlVolume(this@DevshreeService, action)
+                            speak("Awaaz set kar di hai.")
+                        }
                         else -> {
                             speak(reply)
                         }
@@ -847,7 +862,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                 } else if (lastErrorCode == 400 || lastErrorCode == 403) {
                     speak("Aapki Gemini API key galat hai ya block hai, kripya nayi key daalein.")
                 } else if (lastErrorCode == 429) {
-                    speak("API Key ki free limit poori ho gayi hai, thodi der baad try karein.")
+                    speak("API key ki free limit poori ho gayi hai, thodi der baad try karein.")
                 } else if (lastErrorCode != 0) {
                     speak("Server error code $lastErrorCode aaya hai.")
                 } else {
@@ -859,7 +874,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String) {
         isSpeaking = true
-        unmuteBeepSound()
         try {
             speechRecognizer?.cancel()
         } catch (_: Exception) {}
@@ -868,10 +882,18 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
     }
 
-    private fun startForegroundNotification() {
-        val channelId = "DevshreeChannel"
+    private fun startForegroundNotification(statusText: String = "Tap here to talk anytime (even after YouTube)") {
+        val channelId = "DevshreeSilentChannelV3"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "Devshree Voice Assistant", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(
+                channelId,
+                "Devshree Digital Teacher",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
 
@@ -884,10 +906,12 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         )
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Devshree Active")
-            .setContentText("Tap here to talk anytime (even during YouTube)")
+            .setContentTitle("Devshree - Digital Teacher")
+            .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pendingWakeIntent)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
             .build()
 
         try {
@@ -900,7 +924,7 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         isRunning = false
         unmuteBeepSound()
-        speechRecognizer?.destroy()
+        releaseMicCompletely()
         tts.stop()
         tts.shutdown()
         audioManager.mode = AudioManager.MODE_NORMAL
