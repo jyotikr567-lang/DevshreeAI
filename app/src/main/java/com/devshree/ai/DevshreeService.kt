@@ -68,13 +68,12 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         startForegroundNotification()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        audioManager.mode = AudioManager.MODE_NORMAL
 
         tts = TextToSpeech(this, this)
         initSpeechRecognizer()
     }
 
-    // Beep (tun-tun) awaaz band karne ke liye
     private fun muteBeepSound() {
         if (!isBeepMuted) {
             try {
@@ -85,7 +84,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    // Beep sound ko wapas normal karne ke liye
     private fun unmuteBeepSound() {
         if (isBeepMuted) {
             try {
@@ -174,7 +172,6 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
                     return@post
                 }
 
-                // Mic chalu hone se pehle beep mute karein
                 muteBeepSound()
 
                 speechRecognizer?.cancel()
@@ -195,14 +192,12 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
 
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
-            // Mic taiyar hone ke 250ms baad sound unmute karein taaki shuruat ki beep na aaye
             mainHandler.postDelayed({ unmuteBeepSound() }, 250)
         }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {
-            // Khatam hone wali beep rokne ke liye mute karein
             muteBeepSound()
         }
         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -526,6 +521,73 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun tryCallGeminiModel(host: String, model: String, apiKey: String, jsonBody: String): Pair<Int, String?> {
+        val cleanModel = model.removePrefix("models/")
+        val fullUrl = "https://$host/v1beta/models/$cleanModel:generateContent?key=$apiKey"
+        val url = URL(fullUrl)
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        conn.connectTimeout = 10000
+        conn.readTimeout = 12000
+        conn.doOutput = true
+
+        OutputStreamWriter(conn.outputStream, "UTF-8").use {
+            it.write(jsonBody)
+            it.flush()
+        }
+        val code = conn.responseCode
+        if (code == 200) {
+            val responseText = conn.inputStream.bufferedReader().readText()
+            val jsonResponse = JSONObject(responseText)
+            val reply = jsonResponse.getJSONArray("candidates")
+                .getJSONObject(0)
+                .getJSONObject("content")
+                .getJSONArray("parts")
+                .getJSONObject(0)
+                .getString("text")
+                .replace("**", "")
+                .replace("*", "")
+                .replace("#", "")
+                .trim()
+            return Pair(200, reply)
+        }
+        return Pair(code, null)
+    }
+
+    private fun fetchAvailableModelFromServer(host: String, apiKey: String): String? {
+        return try {
+            val listUrl = URL("https://$host/v1beta/models?key=$apiKey")
+            val conn = listUrl.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            if (conn.responseCode == 200) {
+                val res = conn.inputStream.bufferedReader().readText()
+                val modelsArr = JSONObject(res).optJSONArray("models") ?: return null
+                var fallbackModel: String? = null
+                for (i in 0 until modelsArr.length()) {
+                    val mObj = modelsArr.getJSONObject(i)
+                    val name = mObj.optString("name", "")
+                    val methods = mObj.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
+                    if (methods.contains("generateContent") && name.contains("gemini") &&
+                        !name.contains("image") && !name.contains("tts") && !name.contains("live") && !name.contains("embedding")
+                    ) {
+                        val clean = name.removePrefix("models/")
+                        if (clean.contains("flash") || clean.contains("helium") || clean.contains("hydrogen")) {
+                            return clean
+                        }
+                        if (fallbackModel == null) fallbackModel = clean
+                    }
+                }
+                return fallbackModel
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun askGeminiFast(prompt: String) {
         val apiKey = getSavedApiKey()
         if (apiKey.isEmpty()) {
@@ -554,68 +616,60 @@ class DevshreeService : Service(), TextToSpeech.OnInitListener {
 
         thread {
             val models = listOf(
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite"
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-helium",
+                "gemini-4-hydrogen"
             )
             var successReply: String? = null
             var lastErrorCode = 0
             var lastExceptionMsg = ""
             val host = "generativelanguage" + ".googleapis.com"
 
+            val jsonBody = JSONObject().apply {
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put("text", systemRules))
+                    })
+                })
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", prompt))
+                        })
+                    })
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("maxOutputTokens", 180)
+                    put("temperature", 0.4)
+                })
+            }.toString()
+
             for (model in models) {
                 try {
-                    val fullUrl = "https://$host/v1beta/models/$model:generateContent?key=$apiKey"
-                    val url = URL(fullUrl)
-                    val conn = url.openConnection() as HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    conn.connectTimeout = 10000
-                    conn.readTimeout = 12000
-                    conn.doOutput = true
-
-                    val jsonBody = JSONObject().apply {
-                        put("systemInstruction", JSONObject().apply {
-                            put("parts", JSONArray().apply {
-                                put(JSONObject().put("text", systemRules))
-                            })
-                        })
-                        put("contents", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("parts", JSONArray().apply {
-                                    put(JSONObject().put("text", prompt))
-                                })
-                            })
-                        })
-                        put("generationConfig", JSONObject().apply {
-                            put("maxOutputTokens", 180)
-                            put("temperature", 0.4)
-                        })
-                    }
-
-                    OutputStreamWriter(conn.outputStream, "UTF-8").use {
-                        it.write(jsonBody.toString())
-                        it.flush()
-                    }
-                    lastErrorCode = conn.responseCode
-
-                    if (lastErrorCode == 200) {
-                        val responseText = conn.inputStream.bufferedReader().readText()
-                        val jsonResponse = JSONObject(responseText)
-                        successReply = jsonResponse.getJSONArray("candidates")
-                            .getJSONObject(0)
-                            .getJSONObject("content")
-                            .getJSONArray("parts")
-                            .getJSONObject(0)
-                            .getString("text")
-                            .replace("**", "")
-                            .replace("*", "")
-                            .replace("#", "")
-                            .trim()
+                    val result = tryCallGeminiModel(host, model, apiKey, jsonBody)
+                    lastErrorCode = result.first
+                    if (lastErrorCode == 200 && !result.second.isNullOrEmpty()) {
+                        successReply = result.second
                         break
                     }
                 } catch (e: Exception) {
                     lastExceptionMsg = e.javaClass.simpleName
-                    e.printStackTrace()
+                }
+            }
+
+            if (successReply == null && lastErrorCode == 404) {
+                val detectedModel = fetchAvailableModelFromServer(host, apiKey)
+                if (!detectedModel.isNullOrEmpty()) {
+                    try {
+                        val result = tryCallGeminiModel(host, detectedModel, apiKey, jsonBody)
+                        lastErrorCode = result.first
+                        if (lastErrorCode == 200) {
+                            successReply = result.second
+                        }
+                    } catch (e: Exception) {
+                        lastExceptionMsg = e.javaClass.simpleName
+                    }
                 }
             }
 
